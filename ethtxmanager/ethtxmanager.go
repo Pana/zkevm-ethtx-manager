@@ -647,6 +647,17 @@ func (c *Client) monitorTx(ctx context.Context, mTx *monitoredTxnIteration, logg
 		// add tx to monitored tx history
 		found, err := mTx.AddHistory(signedTx)
 		if found {
+			// update monitored tx changes into storage
+			if mTx.Status == types.MonitoredTxStatusCreated {
+				mTx.Status = types.MonitoredTxStatusSent
+				mTx.LastTxSentTime = time.Now()
+				err = c.storage.Update(ctx, *mTx.MonitoredTx)
+				if err != nil {
+					logger.Errorf("failed to update monitored tx: %v", err)
+					return
+				}
+				logger.Infof("update monitored tx status to sent")
+			}
 			logger.Infof("signed tx already existed in the history")
 		} else if err != nil {
 			logger.Errorf("failed to add signed tx %v to monitored tx history: %v", signedTx.Hash().String(), err)
@@ -674,6 +685,13 @@ func (c *Client) monitorTx(ctx context.Context, mTx *monitoredTxnIteration, logg
 						%s"`, curlCommandForTx(signedTx))
 
 				return
+			} else {
+				mTx.LastTxSentTime = time.Now()
+				err = c.storage.Update(ctx, *mTx.MonitoredTx)
+				if err != nil {
+					logger.Errorf("failed to update monitored tx changes: %v", err)
+					return
+				}
 			}
 			logger.Infof("signed tx sent to the network: %v", signedTx.Hash().String())
 			if mTx.Status == types.MonitoredTxStatusCreated {
@@ -813,6 +831,15 @@ func (c *Client) reviewMonitoredTxGas(ctx context.Context, mTx *monitoredTxnIter
 			gasPrice.String(),
 		)
 		mTx.GasPrice = gasPrice
+	}
+
+	// update gas price if not mined for long time
+	mTxLogger.Infof("ready to update gasprice, mTx.ID: %v, mTx.LastTxSentTime: %v, time.Now(): %v", mTx.ID, mTx.LastTxSentTime, time.Now())
+	if mTx.LastTxSentTime.Add(time.Minute * 1).Before(time.Now()) {
+		mTxLogger.Infof("[EthTxManager-Client] update gasprice due to long time not mined, chain gasPrice: %v, mTx.GasPrice: %v, last update time: %v", gasPrice.String(), mTx.GasPrice.String(), mTx.UpdatedAt)
+		_gasPrice := big.NewInt(0).Mul(mTx.GasPrice, big.NewInt(102))
+		_gasPrice = big.NewInt(0).Div(_gasPrice, big.NewInt(100))
+		mTx.GasPrice = _gasPrice
 	}
 
 	// get gas
